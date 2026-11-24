@@ -27,6 +27,28 @@ def correr(coro):
 
 # ── Normalización y búsqueda (sin BD) ─────────────────────────────
 
+def test_rango_de_tiempo_express():
+    from agent.tools import _leer_rango_minutos
+    assert _leer_rango_minutos("40-50") == (40, 50)
+    assert _leer_rango_minutos(" 50 – 40 ") == (40, 50)
+    assert _leer_rango_minutos("30") == (30, 30)
+    assert _leer_rango_minutos(30) == (30, 30)
+    assert _leer_rango_minutos("media hora") is None
+    assert _leer_rango_minutos("0-10") is None
+    assert _leer_rango_minutos(None) is None
+
+
+def test_tiempo_express_desde_config(monkeypatch):
+    async def config(valor):
+        return valor
+    for valor, esperado in [(["40-50"], "entre 40 minutos y 50 minutos"), (["45"], "45 minutos"),
+                            (["xx"], "entre 40 minutos y 50 minutos"), ([], "entre 40 minutos y 50 minutos")]:
+        monkeypatch.setattr(tools, "obtener_catalogo_config", lambda clave, v=valor: config(v))
+        r = correr(tools.obtener_tiempo_express())
+        assert r["texto"] == esperado
+        assert r["minutos"] == r["minutos_max"]
+
+
 def _fila(colonia, gratuito=True, monto=None):
     return {"colonia": colonia, "tipo": "colonia", "envio_gratuito": gratuito,
             "monto_express": monto, "_norm": _normalizar_colonia(colonia)}
@@ -105,7 +127,7 @@ def test_consultar_colonia_solo_express():
     r = correr(tools.consultar_tarifa_envio("Acatlima"))
     assert r["encontrada"] and not r["envio_gratuito"]
     assert r["express_disponible"] and r["monto_express"] == 45.0
-    assert r["tiempo_express"] == "30 minutos"
+    assert r["tiempo_express"] == "entre 40 minutos y 50 minutos"
     assert "tiempo_gratuito" not in r
 
 
@@ -208,7 +230,7 @@ def test_express_en_colonia_sin_tarifa_falla(pedido_sin_guardar):
 def test_express_guarda_monto_de_bd_y_no_toca_total(pedido_sin_guardar):
     precio, r = _registrar(tipo_envio="express", colonia="col. acatlima")
     assert r["ok"], r
-    assert r["monto_envio_express"] == 45.0 and r["tiempo_entrega"] == "30 minutos"
+    assert r["monto_envio_express"] == 45.0 and r["tiempo_entrega"] == "entre 40 minutos y 50 minutos"
     assert r["total"] == precio and r["cambio"] == round(1000 - precio, 2)
     v = pedido_sin_guardar["venta"]
     assert v["tipo_envio"] == 2 and float(v["monto_envio_express"]) == 45.0

@@ -449,7 +449,9 @@ async def obtener_tiempo_entrega() -> dict:
 #   sugerencias (colonia no encontrada) llevan solo nombres, sin montos.
 # ════════════════════════════════════════════════════════════
 
-_TIEMPO_EXPRESS_DEFAULT = 30  # minutos, si configs['express_delivery_time'] falta o es inválido
+# Minutos (min, max) si configs['express_delivery_time'] falta o es inválido. El express tarda
+# lo mismo a cualquier colonia; solo cambia la tarifa (negocio, 2026-11-23: entre 40 y 50 min).
+_TIEMPO_EXPRESS_DEFAULT = (40, 50)
 
 # Prefijos que la gente antepone al nombre ("Col. Centro", "Fracc. La Estancia").
 # Se quitan solo al inicio del texto; van de más largo a más corto.
@@ -550,16 +552,41 @@ def _buscar_en_tarifas(colonia: str, tarifas: list[dict]) -> tuple[dict | None, 
     return None, [por_norm[n]["colonia"] for n in parecidos]
 
 
+def _leer_rango_minutos(valor) -> tuple[int, int] | None:
+    """'40-50' -> (40, 50) | '30' -> (30, 30) | inválido -> None. Un rango invertido se ordena."""
+    texto = str(valor or "").strip()
+    m = re.fullmatch(r"(\d+)\s*[-–—]\s*(\d+)", texto)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        return (min(a, b), max(a, b)) if a > 0 and b > 0 else None
+    if texto.isdigit() and int(texto) > 0:
+        return int(texto), int(texto)
+    return None
+
+
 async def obtener_tiempo_express() -> dict:
-    """Tiempo estimado del envío express, de configs['express_delivery_time'] (minutos)."""
-    minutos = _TIEMPO_EXPRESS_DEFAULT
+    """
+    Tiempo estimado del envío express, de configs['express_delivery_time']: un rango
+    'MIN-MAX' en minutos (p. ej. '40-50') o un solo número. Mismo cálculo que el POS
+    (wingskingslvl: app/Services/TiempoEntregaService.php).
+
+    Returns:
+        {"minutos_min": int, "minutos_max": int, "minutos": int (= máximo),
+         "texto": "entre 40 minutos y 50 minutos" | "45 minutos"}
+    """
+    emin, emax = _TIEMPO_EXPRESS_DEFAULT
     valores = await obtener_catalogo_config("express_delivery_time")
     if valores:
-        try:
-            minutos = int(str(valores[0]).strip())
-        except ValueError:
-            logger.warning(f"express_delivery_time inválido (se usa {minutos}): {valores[0]!r}")
-    return {"minutos": minutos, "texto": _formatear_minutos(minutos)}
+        rango = _leer_rango_minutos(valores[0])
+        if rango:
+            emin, emax = rango
+        else:
+            logger.warning(f"express_delivery_time inválido (se usa {emin}-{emax}): {valores[0]!r}")
+    texto = (
+        _formatear_minutos(emin) if emin == emax
+        else f"entre {_formatear_minutos(emin)} y {_formatear_minutos(emax)}"
+    )
+    return {"minutos_min": emin, "minutos_max": emax, "minutos": emax, "texto": texto}
 
 
 async def consultar_tarifa_envio(colonia: str) -> dict:

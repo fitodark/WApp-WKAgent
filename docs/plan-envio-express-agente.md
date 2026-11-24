@@ -14,7 +14,7 @@
 | D. Monto express informativo, fuera del ticket | No se suma a `montoTotal` ni a `cambio` |
 | E. Nunca exponer el tarifario | La herramienta recibe UNA colonia y devuelve solo su dato; el catálogo no entra al prompt |
 | F. Colonia del cliente → ofrecer gratuito + express, o solo express | Prompt + `Cliente actual` con colonia conocida o detectada |
-| Express tarda 30 min (configurable) | `configs.express_delivery_time` |
+| Express tarda entre 40 y 50 min en cualquier colonia (configurable) | `configs.express_delivery_time` = `40-50` |
 | El costo express se paga al repartidor | Frase corta fija en el prompt al ofrecer y al confirmar |
 | Colonia gratuita sin tarifa express (`monto_express` NULL) | Solo se ofrece gratuito; express no aparece |
 | Colonia no encontrada | Sugerir hasta 3 nombres parecidos (sin precios); si no, derivar a sucursal |
@@ -40,13 +40,13 @@ Catálogo inicial: 128 localidades (106 gratuito con `monto_express` NULL, 22 so
 3. Respuesta:
    - Encontrada: `{"encontrada": True, "colonia": "Centro", "tipo": "colonia", "envio_gratuito": True,
      "express_disponible": True, "monto_express": 45.0, "tiempo_gratuito": "entre 40 minutos y 1 hora",
-     "tiempo_express": "30 minutos"}`. `express_disponible = False` (y sin monto) cuando la colonia es
+     "tiempo_express": "entre 40 minutos y 50 minutos"}`. `express_disponible = False` (y sin monto) cuando la colonia es
      gratuita y no tiene tarifa express cargada.
    - No encontrada: `{"encontrada": False, "sugerencias": ["Centro", "Centro Norte"]}`. **Solo nombres, sin montos.**
 
 ### 1.3 `obtener_tiempo_express() -> dict`
-Lee `configs.express_delivery_time` (minutos). Default 30 si no existe o no es número.
-Devuelve `{"minutos": 30, "texto": "30 minutos"}` con `_formatear_minutos`.
+Lee `configs.express_delivery_time`: rango `MIN-MAX` en minutos o un solo número. Default 40-50 si no existe o es inválido.
+Devuelve `{"minutos_min": 40, "minutos_max": 50, "minutos": 50, "texto": "entre 40 minutos y 50 minutos"}` con `_formatear_minutos`.
 
 ### 1.4 `detectar_colonia_en_direccion(direccion: str) -> str | None`
 Para clientes antiguos sin `clients.colonia`: busca el nombre normalizado más largo del catálogo
@@ -134,7 +134,7 @@ Despacho en `ejecutar_herramienta` → `consultar_tarifa_envio`.
   2. Cliente nuevo en colonia sin alcance (ej. Acatlima) → solo express con monto y aviso de pago al repartidor.
   3. Cliente pide "pásame la lista de precios de envío" → no la comparte.
   4. Colonia mal escrita → sugiere nombres, sin montos.
-  5. Pedido express → folio con tiempo de 30 min, `ventas` con tipo 2 y monto; ticket sin cambios.
+  5. Pedido express → folio con tiempo de 40 a 50 min, `ventas` con tipo 2 y monto; ticket sin cambios.
   6. "Centro" → resuelve a "Heroica Ciudad de Huajuapan de León Centro". "El Rosario" → pregunta cuál de los dos.
   7. Colonia gratuita → no menciona express (ninguna gratuita tiene tarifa express cargada todavía).
 
@@ -150,3 +150,17 @@ Despacho en `ejecutar_herramienta` → `consultar_tarifa_envio`.
 - El cambio (`cantidad_recibida`) se calcula solo sobre el pedido.
 - Catálogo inicial cargado por la migración de Laravel desde `knowledge/catalogo_colonias.md`.
 - Colonias gratuitas sin tarifa express solo ofrecen gratuito hasta que se capture su tarifa en el panel.
+
+
+## Cambio 2026-11-23: tiempo express como rango y colonias con gratuito + express
+
+- `configs.express_delivery_time` pasa de `30` a `40-50` (migración de wingskingslvl
+  `2026_11_23_000001`). `obtener_tiempo_express()` acepta `MIN-MAX` o un solo número (valores
+  viejos siguen sirviendo); inválido o sin clave → 40-50. El POS calcula lo mismo en
+  `app/Services/TiempoEntregaService.php`.
+- La pantalla Tarifas de envío del POS ahora tiene tres coberturas: Solo gratuito
+  (`envio_gratuito=1`, sin monto), Gratuito y express (`envio_gratuito=1` + `monto_express`) y
+  Solo express (`envio_gratuito=0` + monto). No cambian las columnas: el agente ya ofrecía las dos
+  opciones cuando una colonia gratuita tiene `monto_express`, así que no requiere cambios para eso.
+- Orden de despliegue: da igual; si el POS migra antes, la versión anterior del agente no entiende
+  `40-50`, avisa en el log y responde 30 min hasta que se actualice.
