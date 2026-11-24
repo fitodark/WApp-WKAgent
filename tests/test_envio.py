@@ -126,17 +126,27 @@ requiere_bd = pytest.mark.skipif(not _hay_bd(), reason="Sin conexión a MariaDB 
 def test_consultar_colonia_solo_express():
     r = correr(tools.consultar_tarifa_envio("Acatlima"))
     assert r["encontrada"] and not r["envio_gratuito"]
-    assert r["express_disponible"] and r["monto_express"] == 45.0
+    assert r["express_disponible"] and r["monto_express"] == 50.0
     assert r["tiempo_express"] == "entre 40 minutos y 50 minutos"
     assert "tiempo_gratuito" not in r
 
 
 @requiere_bd
 def test_consultar_colonia_gratuita_sin_tarifa_express():
-    r = correr(tools.consultar_tarifa_envio("Centro"))
+    r = correr(tools.consultar_tarifa_envio("Chapultepec"))
     assert r["encontrada"] and r["envio_gratuito"]
     assert r["express_disponible"] is False and "monto_express" not in r
     assert r["tiempo_gratuito"].startswith("entre")
+
+
+@requiere_bd
+def test_consultar_colonia_gratuita_y_express():
+    # Catálogo del negocio 2026-11-23 (migración 2026_11_23_000002 de wingskingslvl).
+    r = correr(tools.consultar_tarifa_envio("Del Maestro 1a Sección"))
+    assert r["encontrada"] and r["envio_gratuito"] and r["express_disponible"]
+    assert r["monto_express"] == 30.0
+    assert r["tiempo_gratuito"].startswith("entre")
+    assert r["tiempo_express"] == "entre 40 minutos y 50 minutos"
 
 
 @requiere_bd
@@ -222,7 +232,7 @@ def test_gratuito_en_colonia_solo_express_falla(pedido_sin_guardar):
 
 @requiere_bd
 def test_express_en_colonia_sin_tarifa_falla(pedido_sin_guardar):
-    _, r = _registrar(tipo_envio="express", colonia="Centro")
+    _, r = _registrar(tipo_envio="express", colonia="Chapultepec")
     assert not r["ok"] and "solo está disponible el envío gratuito" in r["error"]
 
 
@@ -230,10 +240,10 @@ def test_express_en_colonia_sin_tarifa_falla(pedido_sin_guardar):
 def test_express_guarda_monto_de_bd_y_no_toca_total(pedido_sin_guardar):
     precio, r = _registrar(tipo_envio="express", colonia="col. acatlima")
     assert r["ok"], r
-    assert r["monto_envio_express"] == 45.0 and r["tiempo_entrega"] == "entre 40 minutos y 50 minutos"
+    assert r["monto_envio_express"] == 50.0 and r["tiempo_entrega"] == "entre 40 minutos y 50 minutos"
     assert r["total"] == precio and r["cambio"] == round(1000 - precio, 2)
     v = pedido_sin_guardar["venta"]
-    assert v["tipo_envio"] == 2 and float(v["monto_envio_express"]) == 45.0
+    assert v["tipo_envio"] == 2 and float(v["monto_envio_express"]) == 50.0
     assert v["colonia_envio"] == "Acatlima" and float(v["montoTotal"]) == precio
 
 
@@ -243,7 +253,7 @@ def test_gratuito_guarda_tipo_1_sin_monto(pedido_sin_guardar):
     assert r["ok"], r
     v = pedido_sin_guardar["venta"]
     assert v["tipo_envio"] == 1 and v["monto_envio_express"] is None
-    assert v["colonia_envio"] == "Heroica Ciudad de Huajuapan de León Centro"
+    assert v["colonia_envio"] == "Centro"
 
 
 @requiere_bd
