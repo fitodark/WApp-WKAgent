@@ -97,6 +97,14 @@ HERRAMIENTAS = [
                         "(se paga aparte, directo al repartidor)."
                     ),
                 },
+                "total_confirmado": {
+                    "type": "number",
+                    "description": (
+                        "El total del pedido (sin envío express) que le mostraste al cliente en el "
+                        "resumen y que él confirmó. El sistema lo compara con los precios reales: "
+                        "si no coincide, el pedido NO se registra."
+                    ),
+                },
                 "tipo_envio": {
                     "type": "string",
                     "enum": ["gratuito", "express"],
@@ -127,7 +135,7 @@ HERRAMIENTAS = [
                     "description": "Dirección de entrega indicada por el cliente (obligatoria si es a domicilio)",
                 },
             },
-            "required": ["tipo_entrega", "items", "cantidad_recibida", "metodo_pago"],
+            "required": ["tipo_entrega", "items", "cantidad_recibida", "metodo_pago", "total_confirmado"],
         },
     },
     {

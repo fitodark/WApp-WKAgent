@@ -919,6 +919,90 @@ _PAYMENT_TYPES = {"efectivo": 1, "transferencia": 2}
 _TIPOS_ENVIO = {"gratuito": 1, "express": 2}
 
 
+def _detalle_producto(detail) -> str:
+    """products.detail limpio ('' si viene vacío o con puntos de relleno)."""
+    texto = (detail or "").strip()
+    return "" if texto in _DETALLE_VACIO else texto
+
+
+def _piezas_de_producto(detail) -> int | None:
+    """Piezas de una orden de alitas/boneless según products.detail: '8 Piezas' -> 8,
+    '20 Boneless' -> 20. None si el detalle no empieza con un número."""
+    m = re.match(r"\s*(\d+)", _detalle_producto(detail))
+    return int(m.group(1)) if m else None
+
+
+def _piezas_de_desglose(desglose: list[dict], piezas_orden: int) -> float | None:
+    """Piezas que suma un desglose: '10 Piezas' = 10, 'Mitad' = media orden, 'Todas' = la
+    orden completa. None si alguna entrada no se puede interpretar."""
+    total = 0.0
+    for entrada in desglose:
+        texto = str(entrada.get("piezas", "")).strip().lower()
+        m = re.match(r"(\d+)", texto)
+        if m:
+            total += int(m.group(1))
+        elif texto == "mitad":
+            total += piezas_orden / 2
+        elif texto == "todas":
+            total += piezas_orden
+        else:
+            return None
+    return total
+
+
+async def _validar_piezas_desglose(cur, pid: int, producto: dict, cantidad: int, desglose: list[dict]) -> str | None:
+    """
+    Las piezas del desglose deben ser las del producto elegido: si el cliente pidió 10 alitas
+    y el modelo mandó el producto de 8 piezas con desglose "10 Piezas", se rechaza (caso real,
+    folio 68796) y se sugiere el producto activo del mismo nombre con esas piezas.
+
+    Se acepta el desglose de toda la línea (piezas x cantidad) o de una sola orden cuando
+    cantidad > 1. Productos sin número de piezas en su detalle no se validan.
+
+    Returns:
+        None si cuadra, o el mensaje de error para el modelo.
+    """
+    piezas_orden = _piezas_de_producto(producto["detail"])
+    if not piezas_orden:
+        return None
+    suma = _piezas_de_desglose(desglose, piezas_orden)
+    if suma is None or suma in (piezas_orden * cantidad, piezas_orden):
+        return None
+
+    # ¿Hay un producto del mismo nombre y canal con las piezas que suma el desglose?
+    await cur.execute(
+        "SELECT id, detail, price FROM products WHERE active = 1 AND type = 2 "
+        "AND name = %s AND promotion_type <=> %s AND id <> %s",
+        (producto["name"], producto["promotion_type"], pid),
+    )
+    sugerido = None
+    for fila in await cur.fetchall():
+        piezas = _piezas_de_producto(fila["detail"])
+        if piezas and suma in (piezas * cantidad, piezas):
+            sugerido = fila
+            break
+
+    error = (
+        f"El producto {pid} es {producto['name']} de {piezas_orden} piezas (${producto['price']:g}), "
+        f"pero el desglose suma {suma:g} piezas. El producto_id debe corresponder a las piezas "
+        "que pidió el cliente."
+    )
+    if sugerido:
+        error += (
+            f" Para {_detalle_producto(sugerido['detail'])} usa el producto {sugerido['id']} "
+            f"(${float(sugerido['price']):g})."
+        )
+    return error
+
+
+def _texto_desglose(desglose: list[dict]) -> str:
+    """'10 Piezas Infierno + 10 Piezas TNT' | 'Mitad Parmesano + Mitad Habanero'."""
+    return " + ".join(
+        f"{str(e.get('piezas', '')).strip()} {str(e.get('sabor', '')).strip()}".strip()
+        for e in desglose
+    )
+
+
 async def registrar_pedido(
     items: list[dict],
     tipo_entrega: str,
@@ -929,6 +1013,7 @@ async def registrar_pedido(
     telefono: str | None = None,
     tipo_envio: str | None = None,
     colonia: str | None = None,
+    total_confirmado: float | None = None,
 ) -> dict:
     """
     Inserta un pedido CONFIRMADO en ventas + ventasproductos y devuelve el folio.
@@ -951,13 +1036,21 @@ async def registrar_pedido(
         tipo_envio: "gratuito" | "express" (obligatorio a domicilio). Se revalida contra
             tarifas_envio: el monto express sale de la tabla, nunca del modelo.
         colonia: colonia o agencia de entrega (obligatoria a domicilio)
+        total_confirmado: total del pedido que el cliente aceptó en el chat. Si no coincide
+            con el que sale de los precios de la BD, NO se registra (el modelo eligió un
+            producto o precio equivocado y debe corregir y reconfirmar con el cliente).
 
     El monto express es informativo (se paga directo al repartidor): se guarda en
     ventas.monto_envio_express pero NO entra a montoTotal ni al cálculo del cambio.
 
+    Validaciones de las líneas de alitas/boneless: las piezas del desglose deben sumar
+    las del producto elegido (products.detail, ej. "10 Piezas"); si no, se rechaza y se
+    sugiere el producto correcto.
+
     Returns:
         {"ok": True, "folio": int, "total": float, "cambio": float, "metodo_pago": str,
-         "tipo_envio": str|None, "monto_envio_express": float|None, "tiempo_entrega": str|None}
+         "tipo_envio": str|None, "monto_envio_express": float|None, "tiempo_entrega": str|None,
+         "detalle": [{"producto", "cantidad", "sabores", "subtotal"}]}  ← lo que quedó guardado
         o {"ok": False, "error": "..."}
     """
     if not items:
@@ -1048,13 +1141,14 @@ async def registrar_pedido(
                 return {"ok": False, "error": "No se especificaron productos válidos."}
             placeholders = ",".join(["%s"] * len(ids))
             await cur.execute(
-                f"SELECT id, name, price, type, promotion_type FROM products "
+                f"SELECT id, name, detail, price, type, promotion_type FROM products "
                 f"WHERE id IN ({placeholders}) AND active = 1",
                 ids,
             )
             info = {
                 int(r["id"]): {
                     "name": r["name"],
+                    "detail": _detalle_producto(r["detail"]),
                     "price": float(r["price"]),
                     "type": r["type"],
                     "promotion_type": r["promotion_type"],
@@ -1085,6 +1179,7 @@ async def registrar_pedido(
 
             # 2) Calcular totales y armar las líneas (con desglose de sabores si es type 2)
             lineas = []
+            detalle = []  # lo que se guarda, en texto legible para confirmárselo al cliente
             monto_total = 0.0
             cantidad_productos = 0
             for it in items:
@@ -1101,18 +1196,56 @@ async def registrar_pedido(
                     descripcion, err = construir_desglose_descripcion(desglose, catalogo_piezas, catalogo_sabores)
                     if err:
                         return {"ok": False, "error": err}
+                    err = await _validar_piezas_desglose(cur, pid, info[pid], cant, desglose)
+                    if err:
+                        return {"ok": False, "error": err}
+                    sabores = _texto_desglose(desglose)
                 else:
                     descripcion = it.get("descripcion")
+                    sabores = (descripcion or "").strip() or None
 
                 subtotal = round(info[pid]["price"] * cant, 2)
                 monto_total += subtotal
                 cantidad_productos += cant
                 lineas.append((pid, cant, subtotal, descripcion))
+                nombre = info[pid]["name"]
+                if info[pid]["detail"]:
+                    nombre += f" ({info[pid]['detail']})"
+                detalle.append({"producto": nombre, "cantidad": cant, "sabores": sabores, "subtotal": subtotal})
 
             if not lineas:
                 return {"ok": False, "error": "El pedido no tiene cantidades válidas."}
 
             monto_total = round(monto_total, 2)
+
+            # El total que sale de la BD debe ser el que el cliente aceptó en el chat. Si no,
+            # el modelo eligió un producto/precio equivocado: no se registra nada.
+            if total_confirmado is None:
+                logger.warning("registrar_pedido sin total_confirmado — no se pudo validar el total")
+            elif abs(float(total_confirmado) - monto_total) > 0.009:
+                lineas_txt = "; ".join(
+                    f"{d['cantidad']} x {d['producto']}"
+                    + (f" [{d['sabores']}]" if d["sabores"] else "")
+                    + f" = ${d['subtotal']:g}"
+                    for d in detalle
+                )
+                logger.warning(
+                    f"Pedido NO registrado: total confirmado ${float(total_confirmado):g} "
+                    f"≠ total de la BD ${monto_total:g} — {lineas_txt}"
+                )
+                return {
+                    "ok": False,
+                    "error": (
+                        f"El pedido NO se registró: el cliente confirmó un total de "
+                        f"${float(total_confirmado):g}, pero con los productos enviados el total es "
+                        f"${monto_total:g} ({lineas_txt}). Revisa que cada producto_id corresponda "
+                        "a lo que pidió el cliente (piezas y precio del 'Menú actual'). Si te "
+                        "equivocaste de producto, corrige y vuelve a llamar. Si el precio real es "
+                        "distinto al que le diste, muéstrale el resumen corregido con el total "
+                        "real y pídele que lo confirme antes de registrar. NO le des un folio ni "
+                        "le inventes una explicación."
+                    ),
+                }
             ahora = datetime.now()
             direccion_norm = direccion.strip() if direccion else None
 
@@ -1147,6 +1280,7 @@ async def registrar_pedido(
                     "tipo_envio": tipo_envio if tipo_venta == 2 else None,
                     "monto_envio_express": monto_envio_express,
                     "tiempo_entrega": tiempo_entrega_texto,
+                    "detalle": detalle,
                     "duplicado": True,
                 }
 
@@ -1194,6 +1328,7 @@ async def registrar_pedido(
             "tipo_envio": tipo_envio if tipo_venta == 2 else None,
             "monto_envio_express": monto_envio_express,
             "tiempo_entrega": tiempo_entrega_texto,
+            "detalle": detalle,
         }
 
     except Exception as e:
