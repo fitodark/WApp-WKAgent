@@ -766,6 +766,23 @@ async def obtener_telefono_sucursal() -> str:
     return " / ".join(v for v in valores if v) if valores else "nuestra sucursal"
 
 
+# Pedido grande: si la suma de productos pasa de este límite, el agente no lo toma y manda al
+# cliente a la sucursal por teléfono (QA, 2026-12-06). Configurable en
+# configs['max_order_items_agent'] (migración de wingskingslvl); este valor es el respaldo.
+_LIMITE_PEDIDO_DEFAULT = 50
+
+
+async def obtener_limite_pedido() -> int:
+    """Máximo de productos que el agente puede tomar en un pedido (alitas/boneless por pieza)."""
+    valores = await obtener_catalogo_config("max_order_items_agent")
+    texto = str(valores[0]).strip() if valores else ""
+    if texto.isdigit() and int(texto) > 0:
+        return int(texto)
+    if valores:
+        logger.warning(f"max_order_items_agent inválido (se usa {_LIMITE_PEDIDO_DEFAULT}): {valores[0]!r}")
+    return _LIMITE_PEDIDO_DEFAULT
+
+
 def _indice_en_catalogo(valor: str, catalogo: list[str]) -> int | None:
     """Índice 0-based de un valor dentro de su catálogo (match sin distinguir mayúsculas)."""
     objetivo = (valor or "").strip().lower()
@@ -1043,6 +1060,10 @@ async def registrar_pedido(
     El monto express es informativo (se paga directo al repartidor): se guarda en
     ventas.monto_envio_express pero NO entra a montoTotal ni al cálculo del cambio.
 
+    Pedido grande: si la suma de productos (alitas/boneless por pieza) pasa de
+    configs['max_order_items_agent'] (50 por defecto), no se registra (pedido_grande=True):
+    esos pedidos se concretan por teléfono con la sucursal.
+
     Validaciones de las líneas de alitas/boneless: las piezas del desglose deben sumar
     las del producto elegido (products.detail, ej. "10 Piezas"); si no, se rechaza y se
     sugiere el producto correcto.
@@ -1180,6 +1201,7 @@ async def registrar_pedido(
             # 2) Calcular totales y armar las líneas (con desglose de sabores si es type 2)
             lineas = []
             detalle = []  # lo que se guarda, en texto legible para confirmárselo al cliente
+            unidades_pedido = 0  # productos del pedido, alitas/boneless por pieza
             monto_total = 0.0
             cantidad_productos = 0
             for it in items:
@@ -1207,6 +1229,9 @@ async def registrar_pedido(
                 subtotal = round(info[pid]["price"] * cant, 2)
                 monto_total += subtotal
                 cantidad_productos += cant
+                # Para el límite de pedido grande: alitas/boneless cuentan por pieza
+                piezas_orden = _piezas_de_producto(info[pid]["detail"]) if info[pid]["type"] == 2 else None
+                unidades_pedido += piezas_orden * cant if piezas_orden else cant
                 lineas.append((pid, cant, subtotal, descripcion))
                 nombre = info[pid]["name"]
                 if info[pid]["detail"]:
@@ -1215,6 +1240,23 @@ async def registrar_pedido(
 
             if not lineas:
                 return {"ok": False, "error": "El pedido no tiene cantidades válidas."}
+
+            # Pedido grande: no lo toma el agente, se concreta por teléfono con la sucursal
+            limite = await obtener_limite_pedido()
+            if unidades_pedido > limite:
+                telefono_sucursal = await obtener_telefono_sucursal()
+                logger.warning(f"Pedido grande NO registrado: {unidades_pedido} productos > límite {limite}")
+                return {
+                    "ok": False,
+                    "pedido_grande": True,
+                    "error": (
+                        f"El pedido NO se registró: suma {unidades_pedido} productos (alitas y "
+                        f"boneless cuentan por pieza) y el máximo por WhatsApp es {limite}. Los "
+                        "pedidos grandes se concretan por teléfono: dile al cliente que para este "
+                        f"pedido se comunique a la sucursal al {telefono_sucursal}. No le propongas "
+                        "repartirlo ni reducirlo."
+                    ),
+                }
 
             monto_total = round(monto_total, 2)
 

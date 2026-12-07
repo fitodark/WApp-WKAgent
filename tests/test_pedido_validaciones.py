@@ -163,3 +163,67 @@ def test_mitad_y_mitad_y_cantidad_mayor_a_uno_pasan(sin_guardar):
         item["cantidad"] = 2
         r = _registrar([item])
         assert r["ok"], r
+
+
+# ── Pedido grande (límite configs['max_order_items_agent'], 50 por defecto) ──
+
+def test_limite_pedido_desde_config(monkeypatch):
+    async def config(valor):
+        async def leer(clave):
+            assert clave == "max_order_items_agent"
+            return valor
+        return leer
+    for valor, esperado in ((["60"], 60), ([], 50), (["abc"], 50), (["0"], 50)):
+        monkeypatch.setattr(tools, "obtener_catalogo_config", correr(config(valor)))
+        assert correr(tools.obtener_limite_pedido()) == esperado
+
+
+@pytest.fixture
+def limite_50(monkeypatch):
+    async def cincuenta():
+        return 50
+    monkeypatch.setattr(tools, "obtener_limite_pedido", cincuenta)
+
+
+def _otro_producto() -> dict:
+    async def buscar():
+        conn = await tools.aiomysql.connect(**tools._db_config())
+        async with conn.cursor(tools.aiomysql.DictCursor) as cur:
+            await cur.execute(
+                "SELECT id, price FROM products WHERE active = 1 AND type <> 2 "
+                "AND promotion_type = 2 ORDER BY id LIMIT 1")
+            fila = await cur.fetchone()
+        conn.close()
+        return fila
+    return correr(buscar())
+
+
+@requiere_bd
+def test_pedido_de_mas_de_50_piezas_no_se_registra(sin_guardar, limite_50):
+    # 3 órdenes de 20 alitas = 60 piezas
+    item = _alitas(ALITAS_20, ("10 Piezas", "TNT"), ("10 Piezas", "Infierno"))
+    item["cantidad"] = 3
+    r = _registrar([item])
+    assert not r["ok"] and r["pedido_grande"]
+    assert "suma 60 productos" in r["error"] and "máximo por WhatsApp es 50" in r["error"]
+    assert "venta" not in sin_guardar
+
+
+@requiere_bd
+def test_suma_mezclada_de_productos_cuenta_para_el_limite(sin_guardar, limite_50):
+    # 2 x 20 alitas (40 piezas) + 11 unidades de otro producto = 51
+    otro = _otro_producto()
+    item = _alitas(ALITAS_20, ("10 Piezas", "TNT"), ("10 Piezas", "Infierno"))
+    item["cantidad"] = 2
+    r = _registrar([item, {"producto_id": otro["id"], "cantidad": 11}])
+    assert not r["ok"] and r["pedido_grande"] and "suma 51 productos" in r["error"]
+
+
+@requiere_bd
+def test_pedido_de_exactamente_50_si_se_registra(sin_guardar, limite_50):
+    # 2 x 20 alitas (40) + 10 unidades de otro producto = 50
+    otro = _otro_producto()
+    item = _alitas(ALITAS_20, ("10 Piezas", "TNT"), ("10 Piezas", "Infierno"))
+    item["cantidad"] = 2
+    r = _registrar([item, {"producto_id": otro["id"], "cantidad": 10}])
+    assert r["ok"], r

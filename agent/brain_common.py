@@ -27,6 +27,7 @@ from agent.tools import (
     registrar_pedido,
     registrar_cliente,
     obtener_telefono_sucursal,
+    obtener_limite_pedido,
     obtener_catalogo_config,
     bloquear_numero,
     incrementar_contador_sin_intencion,
@@ -318,6 +319,8 @@ async def construir_system_prompt(
     # Reemplazar el placeholder del teléfono de sucursal por el valor real (tabla configs)
     telefono_sucursal = await obtener_telefono_sucursal()
     system_prompt = system_prompt.replace("[TELÉFONO_SUCURSAL]", telefono_sucursal)
+    # Límite de pedido grande (configs['max_order_items_agent'])
+    system_prompt = system_prompt.replace("[LIMITE_PEDIDO]", str(await obtener_limite_pedido()))
 
     # Inyectar el horario semanal vigente (desde configs) para que el modelo no use horarios de memoria
     horario_semanal = await obtener_horario_semanal_texto()
